@@ -4,11 +4,11 @@ Python implementation of the method described in *Early Detection of Forest Fire
 
 The detector uses an 11 × 11 pixel patch at the time of interest and up to three earlier observations of the same area. It compares the central 3 × 3 pixels with the surrounding 112 pixels and measures changes over time. A single LightGBM model is used for day and night.
 
-This repository covers feature extraction, training with simulated gaps, and prediction. It starts with co-registered, masked AHI patches. 
+This repository covers feature extraction, training with simulated gaps, prediction and evaluation. It takes co-registered, cloud- and water-masked AHI patches as input. The study data and fitted models are not included.
 
 ## Usage
 
-Tested with Python 3.13.3.
+Tested with Python 3.11.7. Install the dependencies first. To try the example without satellite data, run the Python snippet at the end before training.
 
 ```sh
 python -m pip install -r requirements.txt
@@ -44,9 +44,32 @@ Select these observations before training. Within each of the three event period
 
 The 160 input names are available from `features.feature_names()`.
 
+## Evaluating forest fire detections
+
+Use the raw `score` from `predict.py` and a separate reference file with one entry per prediction, **in the same order**. To follow Section 2.3.1, pool held-out predictions from all leave-one-fire-out folds. The script evaluates supplied scores and does not fit the folds.
+
+| Array in `reference.npz` | Meaning |
+| --- | --- |
+| `event` | Integer or string fire ID, shared by all observations of the same fire |
+| `minutes` | Minutes relative to the reporting time, negative before the report |
+| `active` | 1 from reporting through extinguishment, 0 otherwise |
+| `eligible` (optional) | 0 to exclude a row, 1 to include it if it meets the time and score conditions |
+
+Use one row per site and time. Keep at least one row for every fire, even if all its scores are NaN. The script pools finite scores from 48 to 24 hours before the report (non-fire) and from reporting through extinguishment, capped at 480 minutes (fire). Both intervals include their endpoints.
+
+```sh
+python evaluate.py predictions.npz reference.npz metrics.npz
+```
+
+The default thresholds match Table 3. Append `--thresholds -0.5 0 0.5` to choose a subset. A detection requires a raw score at or above the threshold. The output includes:
+
+- `n` pooled observations and, per `threshold`, `tp`, `fp`, `tn`, `fn`, `accuracy`, `precision`, `recall` and `f1`. Undefined ratios are NaN.
+- `first_minutes` (thresholds × sorted `event` IDs), with NaN for undetected fires. `within_30` and `within_60` count fires detected by each deadline. `e60` averages max(0, 1 − delay / 60) over **all fires**. A detection at 60 minutes counts toward `within_60` but scores zero for E60, as does a missed fire.
+- `pr_threshold`, `pr_precision`, `pr_recall` and `ap`, computed over all distinct scores, grouping ties. The curve starts at (+∞, 1, 0). With no positive observations, the curve is empty and AP is NaN.
+
 ## Running the code without satellite data
 
-This example creates 128 synthetic training samples and two separate test patches for the commands above. The artificial temperature increase is only for checking the code.
+This example creates 128 training samples, two test patches and their reference labels. Run the training, prediction and evaluation commands above in that order. At threshold 0, expect fire flags `[1, 0]`, F1 = 1 and E60 = 0.75. These synthetic results only check the workflow.
 
 ```python
 import numpy as np
@@ -63,4 +86,5 @@ valid[::3, 1] = False
 np.savez("train.npz", thermal=bt[:128], optical=opt[:128], available=valid[:128],
          source=np.tile(["fire", "before"], 64), event=np.arange(128) // 2)
 np.savez("test.npz", thermal=bt[128:], optical=opt[128:], available=valid[128:])
+np.savez("reference.npz", event=[1, 1], minutes=[15, -1500], active=[1, 0])
 ```
